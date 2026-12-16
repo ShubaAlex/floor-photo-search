@@ -1,0 +1,5 @@
+numpy
+pandas
+jinja2
+matplotlib
+jupyter

@@ -2,65 +2,223 @@
 
 **[Русская версия](README.md)**
 
-A customer sends a photo of a floor — a Pinterest interior, a designer's render, a phone snapshot of a sample. The service finds the floor in the photo, removes rugs, furniture and glare, describes the floor by colour and texture, and returns similar products from an online flooring store's catalogue. Open models only, on a regular CPU, no paid APIs; customer photos never leave the system. Beyond colour and texture it detects the laying pattern and material and ranks matching products higher; grade (natur / select / rustic) is next.
+![Status: live on the website](https://img.shields.io/badge/status-live_on_the_website-2ea44f) ![Notebooks: 2](https://img.shields.io/badge/notebooks-2-blue) ![CPU, no paid APIs](https://img.shields.io/badge/CPU-no_paid_APIs-lightgrey)
 
-> **This is a project description.** The code is not published. Status: working internal prototype.
+A customer uploads a photo of a floor: a designer's project, a visualisation, a picture from the internet. The service finds the floor in the photo, recognises the laying pattern and material, compares the floor with an online flooring store's catalogue by colour and shows similar products. Everything runs on open models, on a regular CPU, with no paid APIs.
 
-![Search interface](docs/search_ui.jpg)
+The task is split into two parts, each with its own notebook showing the full path to the solution. The notebooks are in Russian.
+
+| | part | what's inside | main result |
+|---|---|---|---|
+| 1 | [**Laying pattern and material**](pattern_material/floor_pattern_material.ipynb) | manual labelling of 10,613 photos, four neural networks compared, honest validation by collection, choice of classifier | pattern **0.953**, material **0.996** on unseen collections |
+| 2 | [**Search by colour and texture**](color_texture/floor_color_texture.ipynb) | floor mask, patches, DINOv2 and CIELAB, settings tuned on one half of the queries and checked on the other | correct product in the top 10: **22 → 32 %**, on the first page: **35 → 57 %** |
+
+```
+                 customer's photo
+                        │
+                        ▼
+             where is the floor (UperNet,
+             colour-based fallback)
+                        │
+         ┌──────────────┼────────────────────┐
+         ▼              ▼                    ▼
+    floor colour   floor texture      pattern and material
+     (CIELAB)        (DINOv2)        (SigLIP 2 + DINOv2,
+         │              │           logistic regression)
+         └──────┬───────┘                    │
+                ▼                            │
+     on the website: colour only             │
+          (part 2)                           │
+                │                            │
+                └─────────────┬──────────────┘
+                              ▼
+       results: products with the same pattern and material first
+```
+
+![Search by photo on the website: herringbone detected, filter set automatically](pattern_material/images/site_herringbone.jpg)
 
 ## Why
 
-Customers don't know collection names; they know what the floor looks like. Instead of a manager scrolling through hundreds of decors, the service gives a ranked list in seconds. Main scenarios: "like in this picture", a replacement when the chosen product is out of stock, and a real product for a designer's render. The same index powers "similar products" on product pages, a light-to-dark colour scale of the catalogue for purchasing, and checks of product-card errors.
+Customers don't know collection names. They know what the floor looks like and come with a picture: "I want this one". According to the store's managers, most of them have a designer's project where both the colour and the laying pattern are already chosen. Without the service, a manager scrolls through hundreds of decors by hand, and the result depends on their experience.
 
-Generic visual search compares whole images and finds a similar room or sofa, not the floor; flooring-specific services target Western retailers; describing the floor with a large model via API gives coarse ranking and inaccurate colour. Hence: a custom pipeline of off-the-shelf open models, no training from scratch.
+Generic image search compares whole pictures and, for an interior photo, finds a similar room or sofa rather than the floor. So the service is assembled from off-the-shelf open models for this specific task: find the floor first, then compare only the floor.
 
-## How it works
+---
 
-![Pipeline](docs/flow.png)
+## Part 1. Laying pattern and material
 
-1. **Floor mask:** UperNet + ConvNeXt-Tiny (ADE20K), ONNX int8 on CPU; rugs are a separate class; close-up / interior / whole-frame modes; white backgrounds of samples are cut out.
-   ![Interior: light herringbone](docs/search_interior.jpg)
-2. **Multi-scale patches** on both catalogue and query side, only patches ≥ 90 % inside the mask.
-   ![Close-up: multi-scale patches](docs/search_closeup.jpg)
-3. **Texture:** DINOv2-small, patch-token mean beat the CLS vector.
-4. **Colour:** CIELAB median and dominant colours, CIEDE2000. Lighting correction was implemented but hurt results and is off by default.
-5. **Fusion:** Reciprocal Rank Fusion of the texture and colour rankings, duplicate decors merged, results tiered by pattern and material.
-6. **Pattern and material, first iteration:** zero-shot SigLIP 2 for laying pattern and a logistic-regression head on SigLIP 2 embeddings for wood/stone, trained and checked on a small sample with labels taken from the website (preliminary: pattern 0.960, material 0.965). Its main result was the discrepancies: many products are labelled "herringbone" on the site but are not herringbone in the photo. Manual labelling is under way; the classifier will be retrained on verified data to rank by pattern more precisely.
+**Notebook:** [pattern_material/floor_pattern_material.ipynb](pattern_material/floor_pattern_material.ipynb)
 
-## Evaluation
+If the photo shows herringbone and the results show a plank floor of the same tone, the customer won't be satisfied. People rarely use filters, and not everyone knows the difference between classic and French herringbone. So the pattern is recognised from the photo:
 
-An interior photo from a product's gallery is the query, the product itself is the answer; the index holds only the first (close-up) photo. 200 queries split into tuning and control halves; about 830 configurations tested.
+- **pattern**: plank, classic herringbone, French herringbone, modular parquet;
+- **material**: wood-look or stone-look.
 
-Every stage of the algorithm is a switch on the search page (texture features and aggregation, patch scale, colour statistic and formula, lighting correction, fusion, texture/colour weight, the card's "shade" field, frame edges), with "as before", "best measured" and side-by-side modes; the same switches were run automatically over all 200 queries.
+![Four laying patterns](pattern_material/images/patterns.png)
 
-![Search settings](docs/settings.jpg)
+The two herringbones differ only in how the board ends meet: classic has square ends meeting at 90°, French has ends cut at an angle. This is the hardest part of the whole task.
 
-Best measured configuration: patch-token texture vectors, median over patches, whole + half scale, median colour, CIEDE2000, no lighting correction, RRF fusion, 30 % texture / 70 % colour, card "shade" ignored, colour per patch without frame edges.
+### Data: product cards can't be trusted
 
-![Top-10](docs/metrics.png)
+The obvious idea is to take the pattern from the product attributes. But product cards often contradict the photo: the card says "herringbone" while the photo shows planks, or vice versa. Training on such labels is pointless, so I labelled the catalogue myself:
 
-![Findings](docs/findings.png)
+1. **Draft labels from product cards** for part of the catalogue, about 5,000 products, then manual cleaning: 417 pattern fixes and 35 material fixes.
+2. **First model**: logistic regression on SigLIP 2 embeddings.
+3. **Checking the whole catalogue.** The model proposed an answer for every photo, and I checked **every photo** regardless of its confidence, confirming correct answers and fixing errors.
 
-## Key finding: data matters more than the model
+Identical images shared by many products were deduplicated by SHA-256. That left **10,613 unique photos**: about 7,500 products from 791 collections and eight catalogue sections. For the review I built a small FastAPI page with a "model is unsure" filter.
 
-10 % of product cards in a 3,012-product index (21 % in the extended 5,166 set) contradict their photos — e.g. "French herringbone" in the card, a straight plank in the photo; 177 groups of products share one photo. A labelling tool shows card label vs model prediction and confidence so disputed cards are fixed before any training.
+![Labelling: "model is unsure" filter](pattern_material/images/label_unsure.png)
 
-## Engineering
+The first model's errors were not random: it took herringbone for planks and confused the two herringbones. And almost all errors sat in low-confidence answers: **photos with confidence below 0.8 made up 23 % of the sample and 92 % of the errors**. Among 4,300 photos with confidence above 0.95 there was not a single error. So on the next catalogue update, low-confidence photos should be reviewed first.
 
-Measurements over intuition; heavy features computed once and kept separate from the matching method (0.1–0.2 s to switch); honest tuning/control split; frozen snapshots protect a good ranking from regressions; long stages (catalogue crawl at ≤ 2 req/s, labelling thousands of photos, embeddings) were run and supervised by a local agent with logs and resumable steps; segmentation (ONNX Runtime) and embeddings (PyTorch) run as two HTTP services; only MIT / Apache 2.0 models.
+![Share of corrected answers by first-model confidence](docs/pattern_confidence.png)
 
-## In progress: catalogue colour scale
+### Model: frozen embeddings and a linear classifier
 
-A side task that emerged during the project. The whole catalogue laid out in one light-to-dark strip and split into 12 colour blocks based on reference colour swatches; each product goes to the nearest block, and clicking a block shows its products next to the reference. Useful for "a bit darker than this one" and for purchasing.
+The networks are not fine-tuned: the models are large and there are only 10,000 photos. A pretrained network turns each photo into a vector, and a logistic regression with `class_weight="balanced"` is trained on top: there is 12 times less modular parquet than plank.
 
-![Colour scale](docs/color_scale.jpg)
+**Honest validation.** 5-fold cross-validation split **by collection** (`GroupKFold`). Products of one collection usually share a photo shoot: the same interior and angle, only the decor colour changes. When splitting by product, the model recognises a neighbouring product's photo in the test fold, and balanced accuracy comes out 2 points higher than it really is.
 
-## Status and plans
+**Which network is best.** Four networks, each on the whole photo and on a cropped floor square:
 
-Done: laminate (~2,050 products) working locally, index extended to 3,012 products, a first pattern/material model on website labels, interface, labelling tool; the colour scale is in progress. Next: manual labelling (in progress) and retraining on verified labels, full catalogue (~12k products), all product photos, a manual evaluation set from consultants, grade detection, a business ranking layer on top of similarity (in stock, margin, popularity, quality) validated by A/B tests, deployment with "find by photo" and "similar in stock" on the website.
+![Four networks compared](docs/pattern_models.png)
 
-Related project: [AI-Floor](https://github.com/ShubaAlex/ai-floor-visualizer) — trying the chosen floor on a room photo.
+- SigLIP 2 is best, but by a small margin: +1.2 points over DINOv2, 95 % interval [+0.3; +2.2] from a bootstrap over collections.
+- The pattern is easier to see on the whole photo; for material the input hardly matters.
+- Concatenating SigLIP 2 and DINOv2 vectors adds another +1.0 point [+0.3; +1.7]. DINOv2 is already computed in the search for texture, so this addition is almost free.
 
-## My role
+**Why logistic regression.** On the same features I compared it with a linear SVM, kNN, an MLP, a random forest and gradient boosting:
 
-The project grew out of a daily sales task. I defined the scenarios and what "similar floor" means for a buyer, researched existing solutions and models, designed the architecture and the honest evaluation method, ran the project stage by stage with result reviews, and made decisions based on measurements. I'm now extending the catalogue and preparing the website launch.
+| classifier | accuracy | balanced accuracy | on hard photos | time |
+|---|---|---|---|---|
+| **logistic regression** | **0.954** | **0.923** | **0.647** | 15 s |
+| linear SVM | 0.955 | 0.920 | 0.624 | 30 s |
+| MLP, 512 units | 0.955 | 0.918 | 0.606 | 2 min |
+| gradient boosting | 0.945 | 0.887 | 0.542 | 58 min |
+| random forest | 0.937 | 0.871 | 0.578 | 1.6 min |
+| kNN, 10 neighbours | 0.920 | 0.860 | 0.581 | 7 s |
+
+"Hard photos" are the ones where I corrected the first model. Linear models and the MLP are level; trees are clearly worse: in a neural embedding the meaning is spread across all dimensions, while a tree splits on one feature at a time. Logistic regression has the best balanced accuracy and the best result on hard photos, and it outputs the probabilities shown on the website. I also tuned the main setting of kNN and the MLP separately; the conclusion did not change.
+
+### Result
+
+| | accuracy | balanced accuracy | features |
+|---|---|---|---|
+| pattern, 4 classes | **0.953** | 0.922 | SigLIP 2 + DINOv2, whole photo |
+| material, 2 classes | **0.996** | 0.990 | SigLIP 2, whole photo + floor square |
+
+The new labels helped exactly where the model was weakest: recall for classic herringbone rose **from 0.87 to 0.95**, for French herringbone **from 0.78 to 0.85**. About two thirds of the gain came from the data, the rest from the features.
+
+![Pattern confusion matrix](docs/pattern_confusion.png)
+
+The main remaining error is between the two herringbones. Across catalogue sections, accuracy ranges from 0.92 for vinyl tiles to 0.99 for parquet.
+
+### On the website
+
+The pattern seen in the photo is preselected in the "Pattern" filter, and the page shows what the model saw and with what probability. If the model is wrong, the customer switches the filter in one click. The probability can be trusted: at confidence 0.8 and above, the model answers on 93 % of photos and is right 98 % of the time.
+
+![Plank floor in the photo](pattern_material/images/site_plank.jpg)
+
+The models have been live on the website since December 2026.
+
+---
+
+## Part 2. Search by colour and texture
+
+**Notebook:** [color_texture/floor_color_texture.ipynb](color_texture/floor_color_texture.ipynb)
+
+The question here is different: how to compare the floor in a customer's photo with catalogue products, and how to pick the comparison method honestly out of hundreds of variants.
+
+### Measuring quality without manual labels
+
+A product's gallery usually contains an interior shot with the floor installed. That is a ready-made query with a known answer: **the query is an interior from the product card, the correct answer is the product itself**, and the search runs over the main photos of the whole catalogue. The measurement used the "Laminate" section: 2,052 products and 200 queries, randomly split in half into a **tuning** set (settings are chosen here) and a **control** set (the best variant is checked here once, at the end).
+
+### How it works
+
+1. **Floor mask.** UperNet (ConvNeXt-tiny, ADE20K) in ONNX int8 on CPU. The share of floor selects the mode: interior, close-up or whole frame. The last one is for boards shot from above: the network was trained on rooms and does not see such a board as a floor. White backgrounds touching the frame edge are removed.
+2. **Patches.** Square patches of three sizes are placed almost entirely on the floor. For queries they come from the part of the floor nearest to the camera first; patches touching furniture, glare or deep shadow are dropped.
+3. **Texture**: DINOv2-small embeddings. **Colour**: CIELAB, difference by CIEDE2000.
+4. **Fusion** of the two rankings by rank (Reciprocal Rank Fusion).
+
+![Patches on catalogue photos, cut by the measurement code](color_texture/images/squares_real.jpg)
+
+![Query: interior with light herringbone](docs/search_interior.jpg)
+
+*An interior with light herringbone on the internal search page: the floor is 56 % of the frame, patches come from the part of the floor nearest to the camera, and the results are light oaks of the same tone.*
+
+### Tuning
+
+The heavy part (mask, embeddings, colour) is computed once; switching the comparison method takes a fraction of a second. So the settings were searched in stages: texture, colour, fusion and weights. Below is the best top-10 on the tuning set for each value of each switch:
+
+![Effect of each switch](docs/color_switches.png)
+
+- **Median colour beats the mean** (0.27 vs 0.23): glare and dark joints shift the mean.
+- **Lighting correction hurts**: from 0.27 without it to 0.14 at full strength. A beige wall is mistaken for warm light.
+- **Fusion by rank** beats summing scores: colour and texture scores live on different scales.
+- **A little texture helps**, a lot hurts: the best weight is 0.3.
+
+### Result on the control set
+
+| variant | top-10 | top-48 | MRR |
+|---|---|---|---|
+| baseline | 0.22 | 0.35 | 0.134 |
+| texture only | 0.14 | 0.31 | 0.100 |
+| colour only | 0.25 | 0.56 | 0.122 |
+| **best: colour + 30 % texture** | **0.32** | **0.57** | **0.194** |
+
+The gain over the baseline is +0.10 [0.00; +0.19] from a bootstrap over collections. The gain of the best variant over colour only is +0.07 [−0.01; +0.17]: on 100 control queries it can't be told apart from chance.
+
+### Decision: colour only
+
+On paper, texture helps a little at the top, but on the control set the effect is within chance, and on the results page the difference is invisible. So the final call was visual: management compared results with and without texture and chose **search by colour only**. Without computing texture embeddings, the answer arrives about 8 seconds faster.
+
+The same colour computation became the basis of the **catalogue colour scale**: every product falls into one of ten colour groups, and customers pick a tone by clicking a strip. The scale works in nine catalogue sections.
+
+![Colour scale in the catalogue](color_texture/images/site_scale.png)
+
+### Other findings in the data
+
+- **177 groups of products (366 cards) share an identical photo**, most often the same decor sold in different collections. The measurement merges such groups; otherwise the metric would penalise indistinguishable products.
+- **The shade in the product card doesn't always match the photo:** a "light" product can be darker than a "dark" one. So colour for the search is computed from the photo.
+- **Objects on top-down board photos.** In whole-frame mode objects are not cut out, because on such a board the network labels the board itself as an "object". I checked the scale by eye: real objects appear on about 2 % of these photos.
+
+---
+
+## Measurement tool
+
+Every stage of the search is a switch on an internal page: texture features, colour statistic and formula, lighting correction, fusion method, texture weight. A side-by-side mode compares results visually, and the same switches were run automatically over all queries.
+
+![Internal search page with switches](docs/search_ui.jpg)
+
+## Stack
+
+Python, PyTorch, Hugging Face Transformers, ONNX Runtime (int8, CPU), scikit-learn, NumPy, pandas, Pillow, FastAPI.
+
+| model | used for | licence |
+|---|---|---|
+| UperNet + ConvNeXt-tiny (ADE20K) | floor mask | MIT |
+| DINOv2-small | texture; pattern features | Apache 2.0 |
+| SigLIP 2 base | pattern and material | Apache 2.0 |
+
+Only models whose licences allow commercial use were chosen.
+
+## Repository contents
+
+```
+pattern_material/   part 1: notebook, images, requirements.txt
+color_texture/      part 2: notebook, images, requirements.txt
+docs/               charts and screenshots for this README
+```
+
+The notebooks are saved with all outputs and can be read directly on GitHub. They run on precomputed embeddings and labels from a `data/` folder. The photos belong to the store and the manufacturers, and the data belongs to the store, so they are not part of the public repository. The service code is not published either.
+
+## Next steps
+
+1. Compare results before and after the new pattern model, and look at which photos customers actually upload.
+2. Add a "Is this a good match?" question to the results. The answers become both a quality measure and new labels.
+3. Repeat the colour measurement on real customer queries and for all catalogue sections.
+4. Search not only by a product's main photo but by all photos in its gallery.
+5. Recognise the wood grade from the photo: natur, select, rustic.
+
+Related project: [AI-Floor](https://github.com/ShubaAlex/ai-floor-visualizer), a try-on of the chosen floor in a photo of the room.

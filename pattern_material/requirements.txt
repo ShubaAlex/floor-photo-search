@@ -1,0 +1,13 @@
+numpy
+pandas
+jinja2
+scikit-learn>=1.5
+matplotlib
+joblib
+jupyter
+
+# для пересчёта векторов и проверки своего фото
+torch
+transformers>=5
+pillow
+scipy
