@@ -221,4 +221,8 @@ The notebooks are saved with all outputs and can be read directly on GitHub. The
 4. Search not only by a product's main photo but by all photos in its gallery.
 5. Recognise the wood grade from the photo: natur, select, rustic.
 
+## My role
+
+I proposed this feature for the online store's website and implemented it, from the idea and the evaluation method to the working search by photo on the website. I also did the labelling of the 10,613 photos for part 1 myself.
+
 Related project: [AI-Floor](https://github.com/ShubaAlex/ai-floor-visualizer), a try-on of the chosen floor in a photo of the room.
