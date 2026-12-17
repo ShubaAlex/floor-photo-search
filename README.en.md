@@ -220,6 +220,7 @@ The notebooks are saved with all outputs and can be read directly on GitHub. The
 3. Repeat the colour measurement on real customer queries and for all catalogue sections.
 4. Search not only by a product's main photo but by all photos in its gallery.
 5. Recognise the wood grade from the photo: natur, select, rustic.
+6. Check whether the photo shows a floor at all. Right now, for a picture with no floor, the service either honestly answers "no floor found" or, if the picture passed the mask rules, returns a colour match, and the pattern model can confidently name a pattern that isn't there. The query's SigLIP 2 vector already exists, so the check is the mean cosine similarity to the 10 nearest catalogue photos plus a threshold chosen with a ROC curve on photos with and without a floor. About 5 ms against 11 thousand vectors.
 
 ## My role
 
