@@ -1,4 +1,4 @@
-# Visual Search for Flooring by Photo
+# Visual Product Search by Photo (Flooring)
 
 **[Русская версия](README.md)**
 
